@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v89"
+RELAY_VERSION = "v90"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -346,14 +346,16 @@ PAGE = """<!doctype html>
           --font-display:'Space Grotesk',sans-serif; --font-mono:'Space Mono',monospace;
           --color-mute:#999; --color-line:#2a2a2a; --color-ok:#58c158; --color-bad:#e05a5a;
           --color-panel:#161616; --color-inset:#050505; --color-inset-text:#b9c2b9;
-          --color-faint:#666; --color-line-soft:#3a3a3a }
+          --color-faint:#666; --color-line-soft:#3a3a3a;
+          --lv-w:#d8b966; --lv-i:#8fb3c9; --lv-d:#6f7f8c; --lv-boot:#b08fc9 }
  /* FIELD 2026-10-28 rung 20: system-follow + manual light/dark toggle. Dark is
   * the authored default; the light palette activates on [data-theme="light"] —
   * set manually by the toggle or by a system-follow bootstrap (no stored pref). */
  :root[data-theme="light"]{ --color-bg:#f7f4ee; --color-text:#17181a; --color-accent:#c1121f;
           --color-mute:#5c5f63; --color-line:#c9c9c9; --color-ok:#20713f; --color-bad:#b03232;
           --color-panel:#ffffff; --color-inset:#fbfaf7; --color-inset-text:#2c2e30;
-          --color-faint:#8a8d90; --color-line-soft:#c9c9c9 }
+          --color-faint:#8a8d90; --color-line-soft:#c9c9c9;
+          --lv-w:#8a6a12; --lv-i:#2f5f7a; --lv-d:#5a6470; --lv-boot:#6b4b8a }
  *{box-sizing:border-box}
  body{font-family:var(--font-display);background:var(--color-bg);color:var(--color-text);
         line-height:1.6;max-width:760px;margin:0 auto;padding:3rem 1rem 4rem;min-height:100vh}
@@ -403,6 +405,11 @@ PAGE = """<!doctype html>
  #mon.stamps>div{padding-left:13ch;text-indent:-13ch}
  #mon .tx{color:#c8896a} #mon .rx{color:#7ea87e} #mon .bin{color:#717171;font-style:italic}
  #mon .ann{color:#e8d9a0;font-style:italic}
+ /* v90: log levels — the whole line takes its level's colour; the toggle
+    removes the class so .rx/.tx wins again */
+ #mon .lv-e{color:var(--color-bad)} #mon .lv-w{color:var(--lv-w)}
+ #mon .lv-i{color:var(--lv-i)} #mon .lv-d{color:var(--lv-d)}
+ #mon .lv-v{color:var(--color-faint)} #mon .lv-boot{color:var(--lv-boot)}
  .ann-input{font-family:var(--font-mono);font-size:.62rem;background:var(--color-panel);color:var(--color-text);
         border:1px solid var(--color-line);border-radius:4px;padding:.22rem .45rem;width:14rem;flex:1 1 14rem}
  .ann-input:focus{outline:none;border-color:var(--color-accent)}
@@ -525,6 +532,7 @@ PAGE = """<!doctype html>
  <div class="mon-ctl">
   <label><input type="checkbox" id="show-text" checked> text</label>
   <label><input type="checkbox" id="show-hex"> hex</label>
+  <label title="colour each line by its ESP-IDF level: E / W / I / D / V, and ROM boot lines"><input type="checkbox" id="colorize" checked> levels</label>
   <label><input type="checkbox" id="auto-scroll" checked> auto-scroll</label>
   <button class="mini" id="font-minus">A−</button>
   <button class="mini" id="font-plus">A+</button>
@@ -573,7 +581,7 @@ setTimeout(()=>{ const s=$('reveal-space'); if(s) s.style.width='0.4em'; },3000)
 /* serial monitor v2 — line-assembled terminal view, resizable */
 let rxCount=0, dlCount=0;
 const hx=n=>n.toString(16).padStart(2,'0').toUpperCase();
-const M={pend:{rx:'',tx:''},lastDir:null,font:11};
+const M={pend:{rx:'',tx:''},lastDir:null,font:11,color:true};
 function setBytes(){$('bytes').textContent=`${rxCount} B \u2191 \u00b7 ${dlCount} B \u2193`;}
 function monScroll(mon){ if($('auto-scroll').checked) mon.scrollTop=mon.scrollHeight; }
 function trimMon(mon){ while(mon.children.length>1000) mon.firstChild.remove(); }
@@ -591,6 +599,24 @@ function stampStr(){
   const d=new Date();
   return d.toTimeString().slice(0,8)+'.'+String(d.getMilliseconds()).padStart(3,'0');
 }
+const LEVELS=['lv-e','lv-w','lv-i','lv-d','lv-v','lv-boot'];
+// the level is read from the LINE TEXT, so a re-render (stamps / colour toggle)
+// recolours history correctly — nothing is stored but text and arrival time
+function levelOf(t){
+  if(!t) return '';
+  const s=String(t).replace(/^\u2191 |^\u2193 /,'');
+  const m=s.match(/^\s*([EWIDV]) \(\s*\d+\s*\)/);
+  if(m) return ({E:'lv-e',W:'lv-w',I:'lv-i',D:'lv-d',V:'lv-v'})[m[1]];
+  if(/^(ESP-ROM:|rst:0x|boot:|esp_image:|load:0x|entry 0x|SPIWP:|mode:|Saved PC:|Build:|waiting for download|Partition Table|## Label|End of partition)/.test(s)) return 'lv-boot';
+  if(/^(Guru Meditation|Backtrace:|assert failed|abort\(\))/.test(s)) return 'lv-e';
+  return '';
+}
+function applyLevel(el){
+  el.classList.remove(...LEVELS);
+  if(!M.color) return;
+  if(el.classList.contains('bin')) return;   // binary bursts stay dim on purpose
+  const lv=levelOf(el.dataset.text); if(lv) el.classList.add(lv);
+}
 function renderLine(el){
   const dir=el.dataset.dir;
   // FIELD 2026-10-30: stamps must reflect the line's ARRIVAL time — a toggle
@@ -599,6 +625,7 @@ function renderLine(el){
   el.textContent=stamp
     +(dir==='ann'?'':(dir==='rx'?'\u2191 ':'\u2193 '))
     +el.dataset.text;
+  applyLevel(el);
 }
 function emit(dir,seg){
   if(!seg) return;
@@ -684,6 +711,17 @@ function submitAnn(){
 }
 $('mon-annotate').onclick=submitAnn;
 $('ann-text').addEventListener('keydown',e=>{ if(e.key==='Enter') submitAnn(); });
+/* v90: level colouring is a preference — remembered per browser */
+{
+  const cb=$('colorize');
+  try{ const v=localStorage.getItem('relay-colorize'); if(v!==null) cb.checked=(v==='1'); }catch(e){}
+  M.color=cb.checked;
+  cb.onchange=()=>{
+    M.color=cb.checked;
+    try{ localStorage.setItem('relay-colorize', cb.checked?'1':'0'); }catch(e){}
+    for(const el of $('mon').children) applyLevel(el);
+  };
+}
 $('show-stamps').onchange=()=>{
   // hanging indent only while stamps are shown: wrapped continuations align
   // under the text (past the stamp column) instead of wrapping to col 0
@@ -1456,11 +1494,13 @@ DASH_PAGE = """<!doctype html>
         --font-display:'Space Grotesk',sans-serif; --font-mono:'Space Mono',monospace;
         --color-mute:#999; --color-line:#2a2a2a; --color-ok:#58c158; --color-bad:#e05a5a;
           --color-panel:#161616; --color-inset:#050505; --color-inset-text:#b9c2b9;
-          --color-faint:#666; --color-line-soft:#3a3a3a }
+          --color-faint:#666; --color-line-soft:#3a3a3a;
+          --lv-w:#d8b966; --lv-i:#8fb3c9; --lv-d:#6f7f8c; --lv-boot:#b08fc9 }
  :root[data-theme="light"]{ --color-bg:#f7f4ee; --color-text:#17181a; --color-accent:#c1121f;
           --color-mute:#5c5f63; --color-line:#c9c9c9; --color-ok:#20713f; --color-bad:#b03232;
           --color-panel:#ffffff; --color-inset:#fbfaf7; --color-inset-text:#2c2e30;
-          --color-faint:#8a8d90; --color-line-soft:#c9c9c9 }
+          --color-faint:#8a8d90; --color-line-soft:#c9c9c9;
+          --lv-w:#8a6a12; --lv-i:#2f5f7a; --lv-d:#5a6470; --lv-boot:#6b4b8a }
  *{box-sizing:border-box}
  body{font-family:var(--font-display);background:var(--color-bg);color:var(--color-text);
       line-height:1.55;max-width:820px;margin:0 auto;padding:3rem 1rem 4rem;min-height:100vh}
@@ -1498,6 +1538,9 @@ DASH_PAGE = """<!doctype html>
        overflow-y:auto;white-space:pre-wrap;word-break:break-all;color:var(--color-inset-text)}
  #mon>div{padding-left:9ch;text-indent:-9ch}   /* stamps HH:MM:SS: continuations hang under text */
  #mon .rx{color:#7ea87e} #mon .tx{color:#c8896a}
+ #mon .lv-e{color:var(--color-bad)} #mon .lv-w{color:var(--lv-w)}
+ #mon .lv-i{color:var(--lv-i)} #mon .lv-d{color:var(--lv-d)}
+ #mon .lv-v{color:var(--color-faint)} #mon .lv-boot{color:var(--lv-boot)}
  #dlog{font-family:var(--font-mono);font-size:.64rem;line-height:1.45;white-space:pre-wrap;
        color:var(--color-ok);max-height:12rem;overflow-y:auto;background:var(--color-inset);
        border:1px solid var(--color-line);border-radius:8px;padding:.7rem}
@@ -1559,6 +1602,7 @@ DASH_PAGE = """<!doctype html>
 <div class="box">
  <div class="box-label">Live serial mirror — device ⇄ gateway
   <span id="live" class="off">○ connecting</span>
+  <label style="margin-left:auto;font-family:var(--font-mono);font-size:.62rem;color:var(--color-mute);letter-spacing:.08em"><input type="checkbox" id="dash-colorize"> levels</label>
   <button id="mon-clear">clear</button>
  </div>
  <div id="mon"></div>
@@ -1601,8 +1645,21 @@ function pbarHit(pct){
 }
 function pbarHide(){ const bar=$('pbar'), span=$('pbar-span'); if(!bar) return;
   bar.classList.remove('on'); span.classList.remove('on'); pbarShown=false; }
+const DASH_LEVELS=['lv-e','lv-w','lv-i','lv-d','lv-v','lv-boot'];
+let dashColor=true;
+try{ const v=localStorage.getItem('relay-colorize'); if(v!==null) dashColor=(v==='1'); }catch(e){}
+function dashLevel(t){
+  const s=String(t||'').replace(/^\u2191 |^\u2193 /,'');
+  const m=s.match(/^\s*([EWIDV]) \(\s*\d+\s*\)/);
+  if(m) return ({E:'lv-e',W:'lv-w',I:'lv-i',D:'lv-d',V:'lv-v'})[m[1]];
+  if(/^(ESP-ROM:|rst:0x|boot:|esp_image:|load:0x|entry 0x|SPIWP:|mode:|Saved PC:|Build:|waiting for download|Partition Table|## Label|End of partition)/.test(s)) return 'lv-boot';
+  if(/^(Guru Meditation|Backtrace:|assert failed|abort\(\))/.test(s)) return 'lv-e';
+  return '';
+}
 function monAdd(dir,ts,text){
-  const line=document.createElement('div'); line.className=dir;
+  const line=document.createElement('div');
+  const lv=dashColor?dashLevel(text):'';
+  line.className=dir+(lv?' '+lv:'');
   line.textContent=ts+(dir==='rx'?' \\u2191 ':' \\u2193 ')+text;
   const mon=$('mon');
   const stick=mon.scrollHeight-mon.scrollTop-mon.clientHeight<48;
@@ -1611,6 +1668,19 @@ function monAdd(dir,ts,text){
   while(mon.children.length>600) mon.firstChild.remove();
 }
 $('mon-clear').onclick=()=>{$('mon').innerHTML='';};
+{
+  const cb=$('dash-colorize');
+  cb.checked=dashColor;
+  cb.onchange=()=>{
+    dashColor=cb.checked;
+    try{ localStorage.setItem('relay-colorize', dashColor?'1':'0'); }catch(e){}
+    for(const el of $('mon').children){
+      const t=el.textContent.replace(/^\d\d:\d\d:\d\d(\.\d+)? /,'').replace(/^\u2191 |^\u2193 /,'');
+      const lv=dashColor?dashLevel(t):'';
+      el.className=el.className.replace(/\s?lv-(e|w|i|d|v|boot)/g,'')+(lv?' '+lv:'');
+    }
+  };
+}
 let monSock=null, backoff=500, phaseFramesSeen=0;
 function setLive(on){
   const l=$('live'); l.className=on?'on':'off';
