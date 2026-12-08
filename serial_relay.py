@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.3"
+RELAY_VERSION = "v91.4"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -756,6 +756,10 @@ function pbarHit(pct){
 function pbarHide(){ const bar=$('pbar'), span=$('pbar-span'); if(!bar) return;
   bar.classList.remove('on'); span.classList.remove('on'); pbarShown=false; }
 function phaseReset(){ phaseOrder.forEach(p=>{phaseEls[p].classList.remove('active','done');}); const n=$('phase-note'); if(n) n.textContent='esptool idle'; }
+// v91.4: PAGE-scope counter. It used to be declared inside openMon(), so the
+// 2 s interval below and the stale-tab guard threw 'phaseFramesSeen is not
+// defined' on every tick (FIELD 22:56, browser console).
+let phaseFramesSeen=0;
 setInterval(()=>{ const n=$('phase-note'); if(n && !n.textContent.startsWith('esptool:')) n.textContent='esptool idle · phase frames received: '+phaseFramesSeen; }, 2000);
 
 /* console feed: phase frames + lines */
@@ -764,10 +768,9 @@ function openMon(){
   try{
     monSock=new WebSocket(wsUrl.replace('/relay','/console'));
     monSock.onopen=()=>{monBackoff=500;};
-    let phaseFramesSeen=0;
     monSock.onmessage=ev=>{
       if(ev.data[0]==='{'){ const m=JSON.parse(ev.data);
-        if(m.t==='phase'){ phaseFramesSeen++;
+        if(m.t==='phase'){ phaseFramesSeen++; window.__lastPhaseAt=Date.now();
           phaseHit(m.phase, m.pct);
           if(typeof m.pct==='number'){ phaseHit('write', m.pct); pbarHit(m.pct); }
           else if(m.phase==='write'&&!pbarShown && m.pct===null) { /* begin: show at 0 */ pbarHit(0); }
