@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v90"
+RELAY_VERSION = "v91"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -1115,7 +1115,14 @@ let pendingWrites=[];
 let PORT_REOPENING=false;
 let REOPEN_STARTED_AT=0;
 let pumpLastErr='';
+let pumpActive=false;   // v91: single-flight. The self-heal path called
+                        // pumpReads() twice (onopen AND after the try), so the
+                        // second pump hit 'ReadableStreamDefaultReader ... not
+                        // yet locked to a reader' and the fight tore the port
+                        // down ("The device has been lost" 2 s after connect).
 async function pumpReads(){
+  if(pumpActive) return;
+  pumpActive=true;
   reading=true;
   const myEpoch=++pumpEpoch;
   while(port && port.readable && reading && myEpoch===pumpEpoch){
@@ -1136,6 +1143,7 @@ async function pumpReads(){
     }
     finally{ try{ reader && reader.releaseLock(); }catch(e){} reader=null; }
   }
+  pumpActive=false;
 }
 async function pollSignals(){
   sigPoll=true;
@@ -1179,8 +1187,9 @@ async function connect(){
                reading = true; pumpReads(); };
              ws.onmessage = wsMsgHandler;
              ws.onclose = ()=>{ setTimeout(retry, 1500); };
-             ws.onerror = ()=>{};
-             reading = true; pumpReads();
+             ws.onerror = ()=>{ };
+             /* v91: pumpReads() is started by onopen — calling it here too
+                started a SECOND pump on the same port (reader lock fight). */
         }catch(e){ setTimeout(retry, 2500); }
       };
       setTimeout(retry, 500);
