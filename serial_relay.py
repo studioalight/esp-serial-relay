@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.1"
+RELAY_VERSION = "v91.2"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -781,8 +781,13 @@ async function wsMsgHandler(ev){
   if(typeof ev.data==='string'){
     let m=null; try{ m=JSON.parse(ev.data); }catch(e){ return; }
     if(m.t==='reload-needed'){
-      log('relay is now '+m.served+' — this tab runs '+PAGE_V+' \u2014 reload the page (between flashes!) to update','bad');
-      setStateEx('relay '+m.served+' — tab at '+PAGE_V+' — outdated (reload between flashes)','down');
+      log('relay is now '+m.served+' — this tab runs '+PAGE_V+' — reloading to update','bad');
+      setStateEx('relay '+m.served+' — tab at '+PAGE_V+' — stale, reloading…','down');
+      // v91.2: a stale tab silently keeps the OLD bugs forever (FIELD 22:52: tab
+      // sat on v91 through two fixes and kept flapping). Reload it — never mid-flash.
+      const flashing = phaseFramesSeen>0 && (Date.now()-(window.__lastPhaseAt||0) < 15000);
+      if(!flashing){ setTimeout(()=>{ try{ location.reload(); }catch(e){} }, 1200); }
+      else { log('flash in progress — reload manually once it finishes','bad'); }
     }
     if(m.t==='device-bound'){
       BOUND_DID=m.id;   // v66: the re-identify button's target
@@ -1711,7 +1716,7 @@ function openMon(){
       if(ev.data[0]!=='{') return;
       let m; try{m=JSON.parse(ev.data)}catch(e){return}
       if(m.t==='mon') monAdd(m.dir,m.ts,m.text);
-      else if(m.t==='phase'){ phaseFramesSeen++; phaseHit(m.phase,m.pct);
+      else if(m.t==='phase'){ phaseFramesSeen++; window.__lastPhaseAt=Date.now(); phaseHit(m.phase,m.pct);
         if(typeof m.pct==='number'){ pbarHit(m.pct); }
         else if(m.phase==='write'&&m.pct===null){ pbarHit(0); }
         else if(m.phase==='verify'||m.phase==='reset'){ pbarHide(); } }
