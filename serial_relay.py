@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v92"
+RELAY_VERSION = "v92.1"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -930,30 +930,10 @@ async function openPort(baud){
         +' pid 0x'+(i.usbProductId||0).toString(16)
         +(i.serialNumber?' serial '+i.serialNumber:' (no serial)'),'ok');
   }catch(e){ log('serial port opened at '+baud,'ok'); }
-  // v91.3 diagnostic: listen passively for 1.2 s BEFORE the bridge starts.
-  // A boot banner here means the board reset on open (DTR/RTS / firmware);
-  // silence followed by 'device lost' means the port itself was torn down.
-  try{
-    const probe=port.readable.getReader();
-    const dec4=new TextDecoder('utf-8',{fatal:false});
-    const until=Date.now()+4000; let heard=0, all='';
-    while(Date.now()<until){
-      const r=await Promise.race([probe.read(), new Promise(res=>setTimeout(()=>res(null),300))]);
-      if(!r || r.done || !r.value) continue;
-      heard+=r.value.length;
-      all+=dec4.decode(r.value,{stream:true});
-      if(all.length>4000) break;
-    }
-    try{ probe.releaseLock(); }catch(e){}
-    const flat=all.split(String.fromCharCode(13)).join('');
-    if(heard){
-      const first=flat.split(String.fromCharCode(10)).filter(Boolean).slice(0,2).join(' | ').slice(0,90);
-      log('board spoke on open: '+heard+' B \u2014 '+first,'ok');
-      // forward the whole capture so the cause (brownout / panic / rst:0x..)
-      // is visible in the relay log, not just in the browser
-      window.__openCapture=flat.slice(0,3000);   // v91.6: ws is created AFTER open
-    } else log('board silent on open (no output in 4 s)','');
-  }catch(e){ log('open-probe: '+(e.message||e),''); }
+  // v92.1: the diagnostic probe is GONE. It acquired the reader for 4 s and
+  // released it so pumpReads could re-acquire — on a board streaming ~1 kB/s
+  // that hand-off tore the port down ('The device has been lost', FIELD 23:06,
+  // 4013 B captured then lost). One reader, acquired once, for the whole session.
 }
 /* v77: PORT RECOVERY — the native-USB S3 re-enumerates when its reset pulse
    lands (FIELD 14:04: 'read: The device has been lost', then every write fails
