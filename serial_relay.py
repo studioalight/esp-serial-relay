@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91"
+RELAY_VERSION = "v91.1"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -1103,6 +1103,7 @@ async function closePort(){
   try{ port && await port.close(); }catch(e){}
   port=null;
 }
+let wsRetryTimer=null;   // v91.1: single retry chain for the bridge socket
 let pumpEpoch=0;   // v61: single-flight — self-heal's resume call must retire the
                    // surviving pre-drop pump instead of starting a twin; two pumps
                    // steal the reader lock from each other forever (FIELD 18:04:
@@ -1174,8 +1175,15 @@ async function connect(){
       ws.send(JSON.stringify({t:'hello',baud, pageV:PAGE_V, curBaud, prevDid:(()=>{try{return sessionStorage.getItem('relayDid')}catch(e){return null}})(), windowId:WIN_ID, device:devInfo})); setStateEx('link up','up'); };
     ws.onmessage=wsMsgHandler;    ws.onclose=()=>{
       reading=false;
+      /* v91.1: exactly ONE retry chain — each close used to schedule its own
+         retry, so two bridges lived at once, each sent a hello, the daemon
+         replaced one with the other, whose onclose scheduled yet another:
+         a permanent flap (browser link down / connection open every few s). */
+      if(wsRetryTimer) return;
       const retry=()=>{
+        wsRetryTimer=null;
         if(!port){ setStateEx('link down \u2014 port released, reconnect to resume','down'); return; }
+        if(ws && (ws.readyState===0 || ws.readyState===1)) return;
         setStateEx('link down \u2014 self-healing\u2026','down');
         log('relay ws down \u2014 self-healing\u2026','');
         try{ ws = new WebSocket(wsUrl); ws.binaryType='arraybuffer';
@@ -1186,13 +1194,13 @@ async function connect(){
                ws.send(JSON.stringify({t:'hello',baud, pageV:PAGE_V, curBaud, prevDid:(()=>{try{return sessionStorage.getItem('relayDid')}catch(e){return null}})(), windowId:WIN_ID, device:devInfo}));
                reading = true; pumpReads(); };
              ws.onmessage = wsMsgHandler;
-             ws.onclose = ()=>{ setTimeout(retry, 1500); };
+             ws.onclose = ()=>{ if(!wsRetryTimer) wsRetryTimer=setTimeout(retry, 1500); };
              ws.onerror = ()=>{ };
              /* v91: pumpReads() is started by onopen — calling it here too
                 started a SECOND pump on the same port (reader lock fight). */
         }catch(e){ setTimeout(retry, 2500); }
       };
-      setTimeout(retry, 500);
+      wsRetryTimer=setTimeout(retry, 500);
     };
     pumpReads(); pollSignals();
   }catch(e){
