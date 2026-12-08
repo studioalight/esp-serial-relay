@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.2"
+RELAY_VERSION = "v91.3"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -922,7 +922,28 @@ async function openPort(baud){
   curBaud=baud;
   try{ PORT_INFO=port.getInfo(); }catch(e){}
   writer=port.writable.getWriter();
-  log('serial port opened at '+baud,'ok');
+  try{ const i=port.getInfo();
+    log('serial port opened at '+baud+' \u2014 vid 0x'+(i.usbVendorId||0).toString(16)
+        +' pid 0x'+(i.usbProductId||0).toString(16)
+        +(i.serialNumber?' serial '+i.serialNumber:' (no serial)'),'ok');
+  }catch(e){ log('serial port opened at '+baud,'ok'); }
+  // v91.3 diagnostic: listen passively for 1.2 s BEFORE the bridge starts.
+  // A boot banner here means the board reset on open (DTR/RTS / firmware);
+  // silence followed by 'device lost' means the port itself was torn down.
+  try{
+    const probe=port.readable.getReader();
+    const until=Date.now()+1200; let heard=0, head='';
+    while(Date.now()<until){
+      const r=await Promise.race([probe.read(), new Promise(res=>setTimeout(()=>res(null),250))]);
+      if(!r || r.done || !r.value) continue;
+      heard+=r.value.length;
+      if(head.length<60) head+=new TextDecoder().decode(r.value.slice(0,60));
+      if(heard>200) break;
+    }
+    try{ probe.releaseLock(); }catch(e){}
+    if(heard) log('board spoke on open: '+heard+' B \u2014 '+(head.replace(/\s+/g,' ').slice(0,58)),'ok');
+    else log('board silent on open (no banner in 1.2 s)','');
+  }catch(e){ log('open-probe: '+(e.message||e),''); }
 }
 /* v77: PORT RECOVERY — the native-USB S3 re-enumerates when its reset pulse
    lands (FIELD 14:04: 'read: The device has been lost', then every write fails
@@ -1152,6 +1173,14 @@ async function pumpReads(){
   pumpActive=false;
 }
 async function pollSignals(){
+  // v91.3: OFF by default. getSignals() is a USB control transfer every 250 ms;
+  // on a native-USB ESP32-S3 (USB-Serial-JTAG) that is enough to knock the
+  // device off the bus — 'read: The device has been lost' 1-2 s after Connect,
+  // with ZERO bytes ever crossing and getPorts() then returning 0 (FIELD 22:55).
+  // Enable with localStorage.relay-signals='1' if you want the CTS/DSR feed.
+  let enabled=false;
+  try{ enabled = localStorage.getItem('relay-signals')==='1'; }catch(e){}
+  if(!enabled) return;
   sigPoll=true;
   while(port && sigPoll){
     try{ const s=await port.getSignals();
