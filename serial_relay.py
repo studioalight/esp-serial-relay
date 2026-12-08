@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.5"
+RELAY_VERSION = "v91.6"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -951,7 +951,7 @@ async function openPort(baud){
       log('board spoke on open: '+heard+' B \u2014 '+first,'ok');
       // forward the whole capture so the cause (brownout / panic / rst:0x..)
       // is visible in the relay log, not just in the browser
-      try{ ws && ws.readyState===1 && ws.send(JSON.stringify({t:'diag', text:flat.slice(0,3000)})); }catch(e){}
+      window.__openCapture=flat.slice(0,3000);   // v91.6: ws is created AFTER open
     } else log('board silent on open (no output in 4 s)','');
   }catch(e){ log('open-probe: '+(e.message||e),''); }
 }
@@ -1216,7 +1216,9 @@ async function connect(){
       try{ const i=port.getInfo();
         devInfo={vendorId:i.usbVendorId, productId:i.usbProductId,
                  serialNumber:i.serialNumber||null}; }catch(e){}
-      ws.send(JSON.stringify({t:'hello',baud, pageV:PAGE_V, curBaud, prevDid:(()=>{try{return sessionStorage.getItem('relayDid')}catch(e){return null}})(), windowId:WIN_ID, device:devInfo})); setStateEx('link up','up'); };
+      ws.send(JSON.stringify({t:'hello',baud, pageV:PAGE_V, curBaud, prevDid:(()=>{try{return sessionStorage.getItem('relayDid')}catch(e){return null}})(), windowId:WIN_ID, device:devInfo}));
+      if(window.__openCapture){ try{ ws.send(JSON.stringify({t:'diag', text:window.__openCapture})); }catch(e){} window.__openCapture=null; }
+      setStateEx('link up','up'); };
     ws.onmessage=wsMsgHandler;    ws.onclose=()=>{
       reading=false;
       /* v91.1: exactly ONE retry chain — each close used to schedule its own
