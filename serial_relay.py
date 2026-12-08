@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.6"
+RELAY_VERSION = "v91.7"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -945,9 +945,9 @@ async function openPort(baud){
       if(all.length>4000) break;
     }
     try{ probe.releaseLock(); }catch(e){}
-    const flat=all.replace(/\r/g,'');
+    const flat=all.split(String.fromCharCode(13)).join('');
     if(heard){
-      const first=flat.split('\n').filter(Boolean).slice(0,2).join(' | ').slice(0,90);
+      const first=flat.split(String.fromCharCode(10)).filter(Boolean).slice(0,2).join(' | ').slice(0,90);
       log('board spoke on open: '+heard+' B \u2014 '+first,'ok');
       // forward the whole capture so the cause (brownout / panic / rst:0x..)
       // is visible in the relay log, not just in the browser
