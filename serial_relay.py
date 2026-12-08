@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.4"
+RELAY_VERSION = "v91.5"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -935,17 +935,24 @@ async function openPort(baud){
   // silence followed by 'device lost' means the port itself was torn down.
   try{
     const probe=port.readable.getReader();
-    const until=Date.now()+1200; let heard=0, head='';
+    const dec4=new TextDecoder('utf-8',{fatal:false});
+    const until=Date.now()+4000; let heard=0, all='';
     while(Date.now()<until){
-      const r=await Promise.race([probe.read(), new Promise(res=>setTimeout(()=>res(null),250))]);
+      const r=await Promise.race([probe.read(), new Promise(res=>setTimeout(()=>res(null),300))]);
       if(!r || r.done || !r.value) continue;
       heard+=r.value.length;
-      if(head.length<60) head+=new TextDecoder().decode(r.value.slice(0,60));
-      if(heard>200) break;
+      all+=dec4.decode(r.value,{stream:true});
+      if(all.length>4000) break;
     }
     try{ probe.releaseLock(); }catch(e){}
-    if(heard) log('board spoke on open: '+heard+' B \u2014 '+(head.replace(/\s+/g,' ').slice(0,58)),'ok');
-    else log('board silent on open (no banner in 1.2 s)','');
+    const flat=all.replace(/\r/g,'');
+    if(heard){
+      const first=flat.split('\n').filter(Boolean).slice(0,2).join(' | ').slice(0,90);
+      log('board spoke on open: '+heard+' B \u2014 '+first,'ok');
+      // forward the whole capture so the cause (brownout / panic / rst:0x..)
+      // is visible in the relay log, not just in the browser
+      try{ ws && ws.readyState===1 && ws.send(JSON.stringify({t:'diag', text:flat.slice(0,3000)})); }catch(e){}
+    } else log('board silent on open (no output in 4 s)','');
   }catch(e){ log('open-probe: '+(e.message||e),''); }
 }
 /* v77: PORT RECOVERY — the native-USB S3 re-enumerates when its reset pulse
@@ -960,8 +967,8 @@ async function recoverPort(){
     // v84: Chrome wedges the SerialPort object after 'device lost' — close()
     // and open() both fail until a fresh USER gesture re-acquires it. Three
     // quick attempts, then say so plainly instead of looping 15 times.
-    for(let attempt=0; attempt<3 && reading===true; attempt++){
-      await new Promise(r=>setTimeout(r,400));
+    for(let attempt=0; attempt<10 && reading===true; attempt++){
+      await new Promise(r=>setTimeout(r, attempt<3?400:700));
       let ports=[];
       try{ ports=await navigator.serial.getPorts(); }catch(e){ ports=[]; }
       // v88: identify the board by PINGING it. Both AMOLED boards are
@@ -2100,6 +2107,13 @@ class Relay:
                     self.on_serial_bytes(msg, self.device_by_ws.get(connection))
                 else:
                     m = json.loads(msg)
+                    if m.get("t") == "diag":
+                        # v91.5: the tab's open-capture arrives here, so the
+                        # board's own words about why it rebooted land in the
+                        # relay log (brownout / panic / rst: lines).
+                        _t = str(m.get("text") or "")
+                        log.warning("TAB OPEN-CAPTURE (%d chars):\n%s", len(_t), _t[:2500])
+                        continue
                     if m.get("t") == "hello":
                         log.info("BROWSER hello: baud=%s (port currently open)", m.get("baud"))
                         # v65.1 FIELD 11:33: a fresh ESP32-S3-Touch-AMOLED-1.8 got
