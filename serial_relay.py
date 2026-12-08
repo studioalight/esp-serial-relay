@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v91.7"
+RELAY_VERSION = "v92"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -1831,8 +1831,16 @@ class WebSerialBridge:
         self.xonxoff = False
         self.rtscts = False
         self.break_condition = False
-        self._dtr = True
-        self._rts = True
+        # v92: THESE DEFAULTS RESET THE BOARD. On an ESP32-S3's USB-Serial-JTAG
+        # DTR+RTS both asserted IS the reset combination, and pyserial applies
+        # its defaults on every RFC2217 open — so each esptool (or in-daemon)
+        # client connect rebooted the device ('the relay resets the device when
+        # it connects to collect logs'). Idle means de-asserted.
+        self._dtr = False
+        self._rts = False
+        # pyserial's open() writes dtr then rts once, out of the blue; those two
+        # pushes are NOT the user's/flasher's intent, so they are swallowed.
+        self._sig_skip = 2
         # control-line inputs reported by the browser
         self.cts = True
         self.dsr = True
@@ -1909,7 +1917,14 @@ class WebSerialBridge:
         else:
             self._baud = v
 
-    def _push_sig(self):
+    def _push_sig(self, why=""):
+        if self._sig_skip > 0:
+            self._sig_skip -= 1
+            log.info("SIG: swallowing %s dtr=%s rts=%s (client open, device not reset)",
+                     why or "write", self._dtr, self._rts)
+            return
+        log.info("SIG -> tab: dtr=%s rts=%s brk=%s (%s)",
+                 self._dtr, self._rts, self.break_condition, why or "change")
         self.relay.send_json({"t": "sig", "dtr": self._dtr,
                               "rts": self._rts, "brk": self.break_condition},
                              did=self._did)
@@ -1920,8 +1935,10 @@ class WebSerialBridge:
 
     @dtr.setter
     def dtr(self, v):
-        self._dtr = bool(v)
-        self._push_sig()
+        v = bool(v)
+        if v == self._dtr: return
+        self._dtr = v
+        self._push_sig("dtr")
 
     @property
     def rts(self):
@@ -1929,8 +1946,10 @@ class WebSerialBridge:
 
     @rts.setter
     def rts(self, v):
-        self._rts = bool(v)
-        self._push_sig()
+        v = bool(v)
+        if v == self._rts: return
+        self._rts = v
+        self._push_sig("rts")
 
     def write(self, data):
         self.relay.send_bytes(bytes(data), did=getattr(self, "_did", "default"))
