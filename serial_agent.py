@@ -96,9 +96,18 @@ def apply_sig(ser, m):
 
 async def pump_serial(ser, ws):
     loop = asyncio.get_running_loop()
+    first = True
     while True:
         chunk = await loop.run_in_executor(None, ser.read, 4096)
         if chunk:
+            if first:
+                first = False
+                head = chunk[:200].decode("utf-8", "replace")
+                if "ESP-ROM" in head or "rst:0x" in head:
+                    log("  !! BOOT BANNER right after open — the open reset the board:")
+                    log("     " + head.splitlines()[0][:110])
+                else:
+                    log("  first bytes (no boot banner): " + head.splitlines()[0][:90])
             await ws.send(chunk)
 
 
@@ -136,6 +145,19 @@ async def run_once(args, port_info):
     # do NOT touch dtr/rts here: pyserial applies its own defaults on open,
     # and this agent mirrors what the relay asks for afterwards.
     ser.open()
+    # 2026-12-09: THE OPEN ITSELF RESETS THE BOARD. Every host that opens this
+    # device (screen, Chrome, Google's serial-terminal, esptool) asserts DTR+RTS
+    # on open, and on an ESP32-S3 that pair IS the USB-Serial-JTAG reset
+    # combination — the board then dies and the port vanishes. De-assert both
+    # the instant the fd exists; if the chip still reboots, the assertion
+    # happens in the kernel before we ever return, and the fix belongs in
+    # firmware (disable the usb-jtag reset path or move the console to UART).
+    try:
+        ser.dtr = False
+        ser.rts = False
+        log("  dtr/rts de-asserted immediately after open (no reset combo)")
+    except Exception as e:
+        log("  could not de-assert dtr/rts: %s" % e)
     log("opened %s @ %d  (%s)" % (port_info.device, args.baud, port_info.description))
     try:
         async with websockets.connect(relay, max_size=None, ping_interval=20) as ws:
