@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v95.2"
+RELAY_VERSION = "v95.3"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -933,11 +933,10 @@ async function openWithIdleSignals(p, baud){
     log('could not idle DTR/RTS after open: '+(e.message||e),'bad');
   }
 }
-/* v95.2: one relay tab per PHYSICAL BOARD per browser/profile. The lock name
-   is the USB identity (vid/pid/serial). Two identical boards share an identity
-   and are therefore still protected against double-open; a different board
-   (e.g. the clock's CH343) gets its own lock and may run alongside. Web Locks
-   supplies the mutex; localStorage records the owning window for the error. */
+/* v95.3: WARN, DON'T BLOCK. A second tab with the same USB identity is allowed
+   (Fredrik runs multiple boards), but the page names the other window and
+   warns that the browser cannot tell identical boards apart. Web Locks is
+   used as the cross-tab presence signal; localStorage records the owner. */
 const PORT_LOCK_OWNER_KEY='serial-relay-port-owner';
 let PORT_LOCK_RELEASE=null;
 let PORT_LOCK_LOCAL_KEY=null;
@@ -963,8 +962,8 @@ function acquirePortLock(info){
   const ownerKey=PORT_LOCK_OWNER_KEY+'-'+id;
   return new Promise((resolve)=>{
     if(!navigator.locks || !navigator.locks.request){
-      log('this browser has no Web Locks — refusing to open a port that another tab could steal','bad');
-      resolve(null);
+      log('no Web Locks in this browser — cannot detect another relay tab; make sure it is not holding the same USB device','bad');
+      resolve(()=>{});
       return;
     }
     navigator.locks.request(lockName, {ifAvailable:true}, async (lock)=>{
@@ -975,10 +974,10 @@ function acquirePortLock(info){
           if(o && o.id) who=o.id;
           if(o && o.at) when=' (since '+new Date(o.at).toLocaleTimeString()+')';
         }catch(e){}
-        log('another relay tab holds this board (window '+who+when
-            +') — close that tab, or use another browser/profile','bad');
-        resolve(null);
-        return;
+        log('WARNING: another relay tab holds this USB identity (window '+who+when
+            +') — make sure you select a DIFFERENT physical board; the browser cannot tell identical boards apart',
+            'bad');
+        resolve(()=>{});   // v95.3: allow, as requested — the warning is the guard
       }
       let releaseHeld=null;
       const held=new Promise(r=>{ releaseHeld=r; });
