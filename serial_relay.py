@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v94"
+RELAY_VERSION = "v95.1"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -760,6 +760,7 @@ function phaseReset(){ phaseOrder.forEach(p=>{phaseEls[p].classList.remove('acti
 // 2 s interval below and the stale-tab guard threw 'phaseFramesSeen is not
 // defined' on every tick (FIELD 22:56, browser console).
 let phaseFramesSeen=0;
+window.addEventListener('beforeunload',()=>{ try{ releasePortLock(); }catch(e){} });
 setInterval(()=>{ const n=$('phase-note'); if(n && !n.textContent.startsWith('esptool:')) n.textContent='esptool idle · phase frames received: '+phaseFramesSeen; }, 2000);
 
 /* console feed: phase frames + lines */
@@ -932,8 +933,55 @@ async function openWithIdleSignals(p, baud){
     log('could not idle DTR/RTS after open: '+(e.message||e),'bad');
   }
 }
+/* v95: one relay tab per browser/profile for serial ports. Two tabs fighting
+   over the same physical USB device caused the repeated resets/re-enumeration
+   (FIELD 2026-12-09: closing the second tab stopped it). Web Locks gives us a
+   cross-tab mutex; localStorage records WHICH window owns it so the error is
+   actionable. Two identical boards cannot be distinguished by vid/pid, so the
+   safe policy is one bridge tab per browser, not one per device identity. */
+const PORT_LOCK_OWNER_KEY='serial-relay-port-owner';
+let PORT_LOCK_RELEASE=null;
+function releasePortLock(){
+  try{ if(PORT_LOCK_RELEASE) PORT_LOCK_RELEASE(); }catch(e){}
+  PORT_LOCK_RELEASE=null;
+  try{
+    const o=JSON.parse(localStorage.getItem(PORT_LOCK_OWNER_KEY)||'null');
+    if(o && o.id===WIN_ID) localStorage.removeItem(PORT_LOCK_OWNER_KEY);
+  }catch(e){}
+}
+function acquirePortLock(){
+  return new Promise((resolve)=>{
+    if(!navigator.locks || !navigator.locks.request){
+      log('this browser has no Web Locks — refusing to open a port that another tab could steal','bad');
+      resolve(null);
+      return;
+    }
+    navigator.locks.request('serial-relay-port-owner', {ifAvailable:true}, async (lock)=>{
+      if(!lock){
+        let who='unknown', when='';
+        try{
+          const o=JSON.parse(localStorage.getItem(PORT_LOCK_OWNER_KEY)||'null');
+          if(o && o.id) who=o.id;
+          if(o && o.at) when=' (since '+new Date(o.at).toLocaleTimeString()+')';
+        }catch(e){}
+        log('another relay tab holds the serial port: window '+who+when
+            +' — close that tab, or use another browser/profile','bad');
+        resolve(null);
+        return;
+      }
+      let releaseHeld=null;
+      const held=new Promise(r=>{ releaseHeld=r; });
+      PORT_LOCK_RELEASE=()=>{ if(releaseHeld) releaseHeld(); };
+      try{ localStorage.setItem(PORT_LOCK_OWNER_KEY, JSON.stringify({id:WIN_ID, at:Date.now()})); }catch(e){}
+      resolve(PORT_LOCK_RELEASE);
+      await held;
+    }).catch(()=>{ resolve(null); });
+  });
+}
 async function openPort(baud){
   port=await navigator.serial.requestPort();
+  const lock=await acquirePortLock();
+  if(!lock){ port=null; throw new Error('another relay tab owns the serial port — close it first'); }
   await openWithIdleSignals(port, baud);
   curBaud=baud;
   try{ PORT_INFO=port.getInfo(); }catch(e){}
@@ -1105,6 +1153,7 @@ $('force-dl').onclick=async ()=>{
 
 async function closePort(){
   reading=false;
+  releasePortLock();
   try{ reader && await reader.cancel(); }catch(e){}
   try{ reader && reader.releaseLock(); }catch(e){}
   try{ writer && writer.releaseLock(); }catch(e){}
