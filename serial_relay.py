@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v93"
+RELAY_VERSION = "v94"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -864,7 +864,7 @@ async function wsMsgHandler(ev){
           try{ reader && reader.releaseLock(); }catch(e){}
           try{ writer && writer.releaseLock(); }catch(e){}
           await port.close();
-          await port.open({baudRate:m.baud, dataBits:8, stopBits:1, parity:'none'});
+          await openWithIdleSignals(port, m.baud);
           curBaud=m.baud;
           writer=port.writable.getWriter();
         }catch(e){
@@ -919,9 +919,22 @@ let curBaud=0;   // v63: the tab's REAL uart rate — open at openPort, live at 
                  // a stale rate instead of deadlocking
 let PORT_INFO=null;        // v77: the authorized port's identity, for recovery
 let RECOVERING=false;
+/* v94: Chrome's open can leave the USB-JTAG control lines asserted. On the
+   ESP32-S3 that is the reset/download path. Fredrik's 07:13 test proved the
+   reset loop stops when the relay tab is closed, so every open — initial,
+   baud reopen, and recovery — must return DTR/RTS to idle immediately. */
+async function openWithIdleSignals(p, baud){
+  await p.open({baudRate:baud, dataBits:8, stopBits:1, parity:'none'});
+  try{
+    await p.setSignals({dataTerminalReady:false, requestToSend:false});
+    log('control lines idle after open (DTR/RTS off)','ok');
+  }catch(e){
+    log('could not idle DTR/RTS after open: '+(e.message||e),'bad');
+  }
+}
 async function openPort(baud){
   port=await navigator.serial.requestPort();
-  await port.open({baudRate:baud, dataBits:8, stopBits:1, parity:'none'});
+  await openWithIdleSignals(port, baud);
   curBaud=baud;
   try{ PORT_INFO=port.getInfo(); }catch(e){}
   writer=port.writable.getWriter();
@@ -988,7 +1001,7 @@ async function recoverPort(){
           await new Promise(r=>setTimeout(r,250));
         }
         if(!chosen.readable || !chosen.writable){
-          await chosen.open({baudRate:curBaud||115200, dataBits:8, stopBits:1, parity:'none'});
+          await openWithIdleSignals(chosen, curBaud||115200);
         }
         port=chosen;
         writer=port.writable.getWriter();
