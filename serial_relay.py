@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v95.4"
+RELAY_VERSION = "v95.5"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -760,7 +760,10 @@ function phaseReset(){ phaseOrder.forEach(p=>{phaseEls[p].classList.remove('acti
 // 2 s interval below and the stale-tab guard threw 'phaseFramesSeen is not
 // defined' on every tick (FIELD 22:56, browser console).
 let phaseFramesSeen=0;
-window.addEventListener('beforeunload',()=>{ try{ releasePortLock(); }catch(e){} });
+window.addEventListener('beforeunload',()=>{
+  try{ if(ws && ws.readyState===1) ws.send(JSON.stringify({t:'bye', windowId:WIN_ID})); }catch(e){}
+  try{ releasePortLock(); }catch(e){}
+});
 setInterval(()=>{ const n=$('phase-note'); if(n && !n.textContent.startsWith('esptool:')) n.textContent='esptool idle · phase frames received: '+phaseFramesSeen; }, 2000);
 
 /* console feed: phase frames + lines */
@@ -2084,6 +2087,7 @@ class Relay:
         self._mon_flush_scheduled = False
         self._kick_marked = set()    # v62: devices whose kickCapability was announced this run
         self.window_seats = {}       # v69.2: windowId -> did; rebuilt from the registry below
+        self.window_released = set()  # v95.4: windows that said a clean goodbye
         self.window_by_conn = {}     # v79: ws connection -> windowId (seat-conflict scope)
         self._slot_rx = {}           # v64.2: did -> monotonic of last bytes FROM its rfc2217 client
 
