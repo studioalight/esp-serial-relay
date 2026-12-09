@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v92.1"
+RELAY_VERSION = "v93"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -941,91 +941,71 @@ async function openPort(baud){
    authorized ports WITHOUT a user gesture, so the tab can re-acquire the same
    board and resume the bridge all by itself. */
 async function recoverPort(){
-  if(RECOVERING){ return; }
+  if(RECOVERING) return;
   RECOVERING=true;
+  const oldPort=port;
   try{
-    // v84: Chrome wedges the SerialPort object after 'device lost' — close()
-    // and open() both fail until a fresh USER gesture re-acquires it. Three
-    // quick attempts, then say so plainly instead of looping 15 times.
-    for(let attempt=0; attempt<10 && reading===true; attempt++){
+    // v93: recovery must work for an ordinary APP reboot too. v88 required a
+    // ROM sync answer, which only exists in download mode, and then called
+    // open() on a candidate it had already opened. Both made reconnection
+    // impossible after a perfectly normal re-enumeration.
+    reading=false;
+    try{ reader && await reader.cancel(); }catch(e){}
+    try{ reader && reader.releaseLock(); }catch(e){}
+    reader=null;
+    try{ writer && writer.releaseLock(); }catch(e){}
+    writer=null;
+    for(let attempt=0; attempt<10; attempt++){
       await new Promise(r=>setTimeout(r, attempt<3?400:700));
       let ports=[];
       try{ ports=await navigator.serial.getPorts(); }catch(e){ ports=[]; }
-      // v88: identify the board by PINGING it. Both AMOLED boards are
-      // vid303a:pid1001 with no serial, and after re-enumeration the old port
-      // object is gone (getPorts returns 2 fresh objects) — but only the board
-      // we just reset into download mode answers the ROM SYNC. So: try each
-      // candidate, send the sync frame, adopt the one that answers C0 01 08.
-      const ROM_SYNC=new Uint8Array([0xC0,0x00,0x08,0x24,0x00,0x00,0x00,0x00,0x00,
-                                     0x07,0x07,0x12,0x20].concat(Array(32).fill(0x55)).concat([0xC0]));
-      let match=null;
-      for(const cand of ports){
+      const sameBoard=(p)=>{
+        if(p===oldPort) return true;
+        if(!PORT_INFO) return true;
         try{
-          if(cand===port){ match=cand; break; }
-          await cand.open({baudRate:curBaud||115200, dataBits:8, stopBits:1, parity:'none'});
-          const w=cand.writable.getWriter();
-          await w.write(ROM_SYNC);
-          // v89: releaseLock, NOT close — closing the writer closes the PORT
-          // (the ping then read from a dead port and every candidate failed)
-          try{ w.releaseLock(); }catch(e){}
-          const r=cand.readable.getReader();
-          let seen=new Uint8Array(0);
-          const until=Date.now()+600;
-          while(Date.now()<until && seen.length<64){
-            const {value,done}=await Promise.race([
-              r.read(),
-              new Promise(res=>setTimeout(()=>res({value:null,done:true}), 200))
-            ]);
-            if(done || !value) break;
-            const nv=new Uint8Array(seen.length+value.length);
-            nv.set(seen); nv.set(value,seen.length); seen=nv;
-            if(seen.length>=3){
-              for(let i=0;i+2<seen.length;i++){
-                if(seen[i]===0xC0 && seen[i+1]===0x01 && seen[i+2]===0x08){ match=cand; break; }
-              }
-            }
-            if(match) break;
-          }
-          try{ r.releaseLock(); }catch(e){}
-          if(match){ log('recovery: adopted '+':'.join(cand.getInfo?[]:[])+'the port that answered the ROM sync','ok'); break; }
-          try{ await cand.close(); }catch(e){}
-        }catch(e){
-          try{ await cand.close(); }catch(e2){}
-        }
+          const i=p.getInfo();
+          return (!PORT_INFO.usbVendorId || i.usbVendorId===PORT_INFO.usbVendorId)
+              && (!PORT_INFO.usbProductId || i.usbProductId===PORT_INFO.usbProductId);
+        }catch(e){ return false; }
+      };
+      const candidates=ports.filter(sameBoard);
+      let chosen=ports.find(p=>p===oldPort)||null;
+      if(!chosen && candidates.length===1) chosen=candidates[0];
+      if(!chosen && candidates.length>1){
+        // Two identical vid/pid boards with no serial: never take a twin's
+        // port. A human chooser click is the only safe discriminator.
+        log('recovery: '+candidates.length+' identical boards authorized — not guessing; click Connect and re-select this board','bad');
+        break;
       }
-      if(!match){
-        if(attempt%5===0) log('recovery: getPorts returned '+ports.length+' port(s), no match yet','bad');
+      if(!chosen){
+        if(attempt%3===0) log('recovery: '+ports.length+' authorized port(s), '+candidates.length+' matching this board','bad');
         continue;
       }
-      // v81: FULL TEARDOWN before open — getPorts returns the SAME SerialPort
-      // object after re-enumeration, so the old handle is still 'open'/locked
-      // and open() fails with 'Failed to open serial port' (FIELD 14:11, 15/15)
-      reading=false;
-      try{ reader && await reader.cancel(); }catch(e){}
-      try{ reader && reader.releaseLock(); }catch(e){}
-      reader=null;
-      try{ writer && await writer.close(); }catch(e){}
-      try{ writer && writer.releaseLock(); }catch(e){}
-      writer=null;
-      try{ await port.close(); }catch(e){}
-      port=match;
-      await new Promise(r=>setTimeout(r,250));
       try{
-        await port.open({baudRate:curBaud||115200, dataBits:8, stopBits:1, parity:'none'});
+        if(oldPort && oldPort!==chosen){ try{ await oldPort.close(); }catch(e){} }
+        if(chosen===oldPort){
+          try{ await chosen.close(); }catch(e){}
+          await new Promise(r=>setTimeout(r,250));
+        }
+        if(!chosen.readable || !chosen.writable){
+          await chosen.open({baudRate:curBaud||115200, dataBits:8, stopBits:1, parity:'none'});
+        }
+        port=chosen;
+        writer=port.writable.getWriter();
+        reading=true;
+        if(!pumpActive) pumpReads();
+        pollSignals();
+        PORT_REOPENING=false;
+        for(const pw of pendingWrites.splice(0)){ try{ await writer.write(pw); }catch(e){} }
+        log('port recovered after re-enumeration (attempt '+(attempt+1)+')','ok');
+        return;
       }catch(e){
-        if(attempt%3===0) log('recovery: open failed ('+e+') — will retry','bad');
-        continue;   // not back yet — keep waiting
+        if(attempt%3===0) log('recovery: open failed ('+(e.message||e)+')','bad');
       }
-      writer=port.writable.getWriter();
-      log('port recovered after re-enumeration (attempt '+(attempt+1)+')','ok');
-      PORT_REOPENING=false;
-      try{ for(const pw of pendingWrites.splice(0)){ try{ await writer.write(pw); }catch(e){} } }catch(e){}
-      pumpReads(); pollSignals();
-      return;
     }
     reading=false;
-    setStateEx('this board did not come back on USB — click Connect and re-select it','down');
-    log('port lost: the board re-enumerated and Chrome will not reopen the old handle — click "Connect USB serial" to resume','bad');
+    setStateEx('board did not come back — click Connect and re-select it','down');
+    log('port lost: automatic recovery stopped; click "Connect USB serial" to resume','bad');
   } finally { RECOVERING=false; }
 }
 /* v41.2: page-local board reset — the tab owns the port, so the pulse
