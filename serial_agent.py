@@ -144,18 +144,18 @@ async def run_once(args, port_info):
     ser.write_timeout = 2
     # do NOT touch dtr/rts here: pyserial applies its own defaults on open,
     # and this agent mirrors what the relay asks for afterwards.
+    # v1.1: set the desired control-line state BEFORE open. POSIX pyserial
+    # stores these values and applies them during its open sequence; setting
+    # them only afterwards means the default asserted state is used first.
+    # This is the remaining difference from screen/Chrome, which cannot be
+    # preconfigured this way.
+    ser.dtr = False
+    ser.rts = False
     ser.open()
-    # 2026-12-09: THE OPEN ITSELF RESETS THE BOARD. Every host that opens this
-    # device (screen, Chrome, Google's serial-terminal, esptool) asserts DTR+RTS
-    # on open, and on an ESP32-S3 that pair IS the USB-Serial-JTAG reset
-    # combination — the board then dies and the port vanishes. De-assert both
-    # the instant the fd exists; if the chip still reboots, the assertion
-    # happens in the kernel before we ever return, and the fix belongs in
-    # firmware (disable the usb-jtag reset path or move the console to UART).
     try:
         ser.dtr = False
         ser.rts = False
-        log("  dtr/rts de-asserted immediately after open (no reset combo)")
+        log("  dtr/rts were false BEFORE open and remain idle")
     except Exception as e:
         log("  could not de-assert dtr/rts: %s" % e)
     log("opened %s @ %d  (%s)" % (port_info.device, args.baud, port_info.description))
