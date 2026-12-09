@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v95.5"
+RELAY_VERSION = "v96"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -1876,9 +1876,12 @@ class WebSerialBridge:
         # it connects to collect logs'). Idle means de-asserted.
         self._dtr = False
         self._rts = False
-        # pyserial's open() writes dtr then rts once, out of the blue; those two
-        # pushes are NOT the user's/flasher's intent, so they are swallowed.
-        self._sig_skip = 2
+        # v96: honour the client's FIRST writes too. For esptool over RFC2217
+        # its classic reset strategy expects DTR asserted for download mode;
+        # swallowing those writes made the chip reboot into the APPLICATION
+        # instead of the bootloader (flash regression 2026-12-09 11:50).
+        # Passive watchers that want no reset explicitly set dtr=False,
+        # rts=False and are still honoured.
         # control-line inputs reported by the browser
         self.cts = True
         self.dsr = True
@@ -1956,11 +1959,6 @@ class WebSerialBridge:
             self._baud = v
 
     def _push_sig(self, why=""):
-        if self._sig_skip > 0:
-            self._sig_skip -= 1
-            log.info("SIG: swallowing %s dtr=%s rts=%s (client open, device not reset)",
-                     why or "write", self._dtr, self._rts)
-            return
         log.info("SIG -> tab: dtr=%s rts=%s brk=%s (%s)",
                  self._dtr, self._rts, self.break_condition, why or "change")
         self.relay.send_json({"t": "sig", "dtr": self._dtr,
