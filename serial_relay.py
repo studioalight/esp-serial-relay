@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v95.3"
+RELAY_VERSION = "v95.4"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -2170,6 +2170,16 @@ class Relay:
                         _t = str(m.get("text") or "")
                         log.warning("TAB OPEN-CAPTURE (%d chars):\n%s", len(_t), _t[:2500])
                         continue
+                    if m.get("t") == "bye":
+                        # v95.4: a deliberate tab close/reload releases its
+                        # seat for the same window id. A duplicated tab
+                        # sends no bye, so it is treated as a second live
+                        # tenant and gets its own seat instead.
+                        _wid = m.get("windowId") or self.window_by_conn.get(connection)
+                        if _wid:
+                            self.window_released.add(_wid)
+                            log.info("WINDOW: %s said goodbye", _wid)
+                        continue
                     if m.get("t") == "hello":
                         log.info("BROWSER hello: baud=%s (port currently open)", m.get("baud"))
                         # v65.1 FIELD 11:33: a fresh ESP32-S3-Touch-AMOLED-1.8 got
@@ -2244,7 +2254,8 @@ class Relay:
                                                  and holder is not connection
                                                  and getattr(holder, "close_code", None) is None
                                                  and holder_wid is not None
-                                                 and holder_wid != wid)
+                                                 and (holder_wid != wid
+                                                      or wid not in self.window_released))
                             if seat_conflict and isinstance(info, dict):
                                 d0 = _load_devices()
                                 vid = info.get("vendorId"); pid = info.get("productId")
@@ -2289,6 +2300,8 @@ class Relay:
                                             self.window_seats[wid] = did
                                         except Exception:
                                             pass
+                            if wid:
+                                self.window_released.discard(wid)
                             self.device_links[did] = connection
                             self.device_by_ws[connection] = did
                             self.device_ports[did] = rec["rfcPort"]
