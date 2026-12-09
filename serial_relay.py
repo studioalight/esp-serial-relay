@@ -51,7 +51,7 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("serial-relay")
 START_TS = time.time()
-RELAY_VERSION = "v96"
+RELAY_VERSION = "v97"
 
 # ---- favicons (v23): the mascot holding a DB9 — baked at import ----
 import base64 as _b64
@@ -868,7 +868,7 @@ async function wsMsgHandler(ev){
           try{ reader && reader.releaseLock(); }catch(e){}
           try{ writer && writer.releaseLock(); }catch(e){}
           await port.close();
-          await openWithIdleSignals(port, m.baud);
+          await port.open({baudRate:m.baud, dataBits:8, stopBits:1, parity:'none'});
           curBaud=m.baud;
           writer=port.writable.getWriter();
         }catch(e){
@@ -923,82 +923,13 @@ let curBaud=0;   // v63: the tab's REAL uart rate — open at openPort, live at 
                  // a stale rate instead of deadlocking
 let PORT_INFO=null;        // v77: the authorized port's identity, for recovery
 let RECOVERING=false;
-/* v94: Chrome's open can leave the USB-JTAG control lines asserted. On the
-   ESP32-S3 that is the reset/download path. Fredrik's 07:13 test proved the
-   reset loop stops when the relay tab is closed, so every open — initial,
-   baud reopen, and recovery — must return DTR/RTS to idle immediately. */
-async function openWithIdleSignals(p, baud){
-  await p.open({baudRate:baud, dataBits:8, stopBits:1, parity:'none'});
-  try{
-    await p.setSignals({dataTerminalReady:false, requestToSend:false});
-    log('control lines idle after open (DTR/RTS off)','ok');
-  }catch(e){
-    log('could not idle DTR/RTS after open: '+(e.message||e),'bad');
-  }
-}
-/* v95.3: WARN, DON'T BLOCK. A second tab with the same USB identity is allowed
-   (Fredrik runs multiple boards), but the page names the other window and
-   warns that the browser cannot tell identical boards apart. Web Locks is
-   used as the cross-tab presence signal; localStorage records the owner. */
-const PORT_LOCK_OWNER_KEY='serial-relay-port-owner';
-let PORT_LOCK_RELEASE=null;
-let PORT_LOCK_LOCAL_KEY=null;
-function lockIdentity(info){
-  const vid=((info&&info.usbVendorId)||0), pid=((info&&info.usbProductId)||0);
-  const sn=(info&&info.serialNumber)||'';
-  return vid.toString(16)+'-'+pid.toString(16)+'-'+(sn||'noserial');
-}
-function releasePortLock(){
-  try{ if(PORT_LOCK_RELEASE) PORT_LOCK_RELEASE(); }catch(e){}
-  PORT_LOCK_RELEASE=null;
-  try{
-    if(PORT_LOCK_LOCAL_KEY){
-      const o=JSON.parse(localStorage.getItem(PORT_LOCK_LOCAL_KEY)||'null');
-      if(o && o.id===WIN_ID) localStorage.removeItem(PORT_LOCK_LOCAL_KEY);
-    }
-  }catch(e){}
-  PORT_LOCK_LOCAL_KEY=null;
-}
-function acquirePortLock(info){
-  const id=lockIdentity(info);
-  const lockName='serial-relay-port-'+id;
-  const ownerKey=PORT_LOCK_OWNER_KEY+'-'+id;
-  return new Promise((resolve)=>{
-    if(!navigator.locks || !navigator.locks.request){
-      log('no Web Locks in this browser — cannot detect another relay tab; make sure it is not holding the same USB device','bad');
-      resolve(()=>{});
-      return;
-    }
-    navigator.locks.request(lockName, {ifAvailable:true}, async (lock)=>{
-      if(!lock){
-        let who='unknown', when='';
-        try{
-          const o=JSON.parse(localStorage.getItem(ownerKey)||'null');
-          if(o && o.id) who=o.id;
-          if(o && o.at) when=' (since '+new Date(o.at).toLocaleTimeString()+')';
-        }catch(e){}
-        log('WARNING: another relay tab holds this USB identity (window '+who+when
-            +') — make sure you select a DIFFERENT physical board; the browser cannot tell identical boards apart',
-            'bad');
-        resolve(()=>{});   // v95.3: allow, as requested — the warning is the guard
-      }
-      let releaseHeld=null;
-      const held=new Promise(r=>{ releaseHeld=r; });
-      PORT_LOCK_LOCAL_KEY=ownerKey;
-      PORT_LOCK_RELEASE=()=>{ if(releaseHeld) releaseHeld(); };
-      try{ localStorage.setItem(ownerKey, JSON.stringify({id:WIN_ID, at:Date.now()})); }catch(e){}
-      resolve(PORT_LOCK_RELEASE);
-      await held;
-    }).catch(()=>{ resolve(null); });
-  });
-}
 async function openPort(baud){
   port=await navigator.serial.requestPort();
   let chosenInfo=null;
   try{ chosenInfo=port.getInfo(); }catch(e){}
   const lock=await acquirePortLock(chosenInfo);
   if(!lock){ port=null; throw new Error('another relay tab owns the serial port — close it first'); }
-  await openWithIdleSignals(port, baud);
+  await port.open({baudRate:baud, dataBits:8, stopBits:1, parity:'none'});
   curBaud=baud;
   try{ PORT_INFO=port.getInfo(); }catch(e){}
   writer=port.writable.getWriter();
@@ -1065,7 +996,7 @@ async function recoverPort(){
           await new Promise(r=>setTimeout(r,250));
         }
         if(!chosen.readable || !chosen.writable){
-          await openWithIdleSignals(chosen, curBaud||115200);
+          await chosen.open({baudRate:curBaud||115200, dataBits:8, stopBits:1, parity:'none'});
         }
         port=chosen;
         writer=port.writable.getWriter();
